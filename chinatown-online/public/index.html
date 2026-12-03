@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Chinatown Online — Multiplayer</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="/socket.io/socket.io.js"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen p-4">
+  <div id="app" class="max-w-7xl mx-auto space-y-4">
+    <!-- Lobby Screen -->
+    <div id="lobby-card" class="max-w-md mx-auto mt-12 bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
+      <h1 class="text-2xl font-bold text-amber-400">Chinatown Online</h1>
+      <p class="text-sm text-slate-400">Masukkan nama dan kode room yang sama untuk bermain bersama teman.</p>
+      <div>
+        <label class="block text-xs text-slate-400 mb-1">Nama Anda</label>
+        <input id="player-name" type="text" placeholder="Contoh: Raka" class="w-full px-3 py-2 rounded bg-slate-800 border border-slate-700 text-white" />
+      </div>
+      <div>
+        <label class="block text-xs text-slate-400 mb-1">Kode Room</label>
+        <input id="room-code" type="text" value="MABAR1" class="w-full px-3 py-2 rounded bg-slate-800 border border-slate-700 text-white uppercase" />
+      </div>
+      <button onclick="joinRoom()" class="w-full py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold">
+        Masuk Room
+      </button>
+    </div>
+
+    <!-- Game Screen -->
+    <div id="game-screen" class="hidden space-y-4">
+      <header class="flex flex-wrap items-center justify-between gap-3 bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <div>
+          <span class="text-xs uppercase tracking-wider text-amber-400 font-semibold" id="room-badge">Room: -</span>
+          <h2 class="text-xl font-bold" id="phase-title">Menunggu...</h2>
+        </div>
+        <div id="players-bar" class="flex flex-wrap gap-2"></div>
+        <div id="action-controls" class="flex gap-2"></div>
+      </header>
+
+      <!-- Pending Trade Alert -->
+      <div id="trade-banner" class="hidden bg-amber-950/80 border border-amber-500 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
+        <div id="trade-desc" class="text-sm"></div>
+        <div class="flex gap-2">
+          <button onclick="respondTrade(true)" class="px-3 py-1.5 rounded bg-emerald-500 text-slate-950 font-semibold text-sm">Terima</button>
+          <button onclick="respondTrade(false)" class="px-3 py-1.5 rounded bg-rose-600 text-white font-semibold text-sm">Tolak</button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <!-- Board (8 cols) -->
+        <div class="lg:col-span-8 bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <h3 class="text-sm font-semibold text-slate-300 mb-3">Papan Chinatown (85 Petak · 6 Blok)</h3>
+          <div id="board-grid" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3"></div>
+        </div>
+
+        <!-- Side Panel: Hand, Trade & Log (4 cols) -->
+        <div class="lg:col-span-4 space-y-4">
+          <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+            <h3 class="text-sm font-semibold text-amber-400">Tangan & Penempatan</h3>
+            <div id="hand-area" class="space-y-2 text-sm"></div>
+          </div>
+
+          <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+            <h3 class="text-sm font-semibold text-sky-400">Meja Barter</h3>
+            <div class="space-y-2 text-xs">
+              <select id="trade-target" class="w-full p-2 rounded bg-slate-800 border border-slate-700"></select>
+              <div class="grid grid-cols-2 gap-2">
+                <div>
+                  <label class="text-slate-400">Kas Ditawarkan ($k)</label>
+                  <input id="offer-cash" type="number" min="0" value="0" class="w-full p-1.5 rounded bg-slate-800 border border-slate-700" />
+                </div>
+                <div>
+                  <label class="text-slate-400">Kas Diminta ($k)</label>
+                  <input id="request-cash" type="number" min="0" value="0" class="w-full p-1.5 rounded bg-slate-800 border border-slate-700" />
+                </div>
+              </div>
+              <div>
+                <label class="text-slate-400">Petak Milik Anda yang Ditawarkan</label>
+                <select id="offer-plots" multiple class="w-full p-1.5 rounded bg-slate-800 border border-slate-700 h-20"></select>
+              </div>
+              <div>
+                <label class="text-slate-400">Petak Target yang Diminta</label>
+                <select id="request-plots" multiple class="w-full p-1.5 rounded bg-slate-800 border border-slate-700 h-20"></select>
+              </div>
+              <button onclick="sendTrade()" class="w-full py-2 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold">
+                Kirim Tawaran Barter
+              </button>
+            </div>
+          </div>
+
+          <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+            <h3 class="text-sm font-semibold text-slate-300 mb-2">Log Aktivitas</h3>
+            <ul id="log-list" class="text-xs text-slate-400 space-y-1 max-h-44 overflow-y-auto"></ul>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const socket = io();
+    let currentRoom = '';
+    let latestState = null;
+    let selectedTileUid = null;
+
+    function joinRoom() {
+      const name = document.getElementById('player-name').value.trim();
+      const room = document.getElementById('room-code').value.trim().toUpperCase();
+      if (!name || !room) return alert('Isi nama dan kode room terlebih dahulu.');
+      currentRoom = room;
+      socket.emit('join_room', { roomId: room, playerName: name });
+      document.getElementById('lobby-card').classList.add('hidden');
+      document.getElementById('game-screen').classList.remove('hidden');
+    }
+
+    function startGame() {
+      socket.emit('start_game', { roomId: currentRoom });
+    }
+
+    function selectDraftCard(cardId) {
+      socket.emit('select_draft_card', { roomId: currentRoom, cardId });
+    }
+
+    function handlePlotClick(plot) {
+      if (latestState?.phase === 'PLACEMENT' && plot.ownerId === socket.id && !plot.tile && selectedTileUid) {
+        socket.emit('place_tile', { roomId: currentRoom, plotId: plot.id, tileUid: selectedTileUid });
+        selectedTileUid = null;
+      }
+    }
+
+    function sendTrade() {
+      const targetId = document.getElementById('trade-target').value;
+      const offerCash = Number(document.getElementById('offer-cash').value || 0);
+      const requestCash = Number(document.getElementById('request-cash').value || 0);
+      const offerPlotIds = Array.from(document.getElementById('offer-plots').selectedOptions).map((o) => Number(o.value));
+      const requestPlotIds = Array.from(document.getElementById('request-plots').selectedOptions).map((o) => Number(o.value));
+      if (!targetId) return;
+      socket.emit('propose_trade', { roomId: currentRoom, targetId, offerCash, offerPlotIds, requestCash, requestPlotIds });
+    }
+
+    function respondTrade(accept) {
+      socket.emit('respond_trade', { roomId: currentRoom, accept });
+    }
+
+    function markReady() {
+      socket.emit('next_phase_ready', { roomId: currentRoom });
+    }
+
+    socket.on('game_state', (state) => {
+      latestState = state;
+      const me = state.players.find((p) => p.id === socket.id);
+
+      document.getElementById('room-badge').textContent = `Room: ${state.roomId} · Tahun ${state.year}`;
+      const phaseNames = {
+        LOBBY: 'Lobi Menunggu Pemain',
+        DRAFT_CARDS: 'Fase 1: Pilih 1 Kartu Properti',
+        TRADING: 'Fase 2: Negosiasi & Barter',
+        PLACEMENT: 'Fase 3: Penempatan Toko',
+        FINISHED: 'Permainan Selesai'
+      };
+      document.getElementById('phase-title').textContent = phaseNames[state.phase] || state.phase;
+
+      // Players bar
+      const playersBar = document.getElementById('players-bar');
+      playersBar.innerHTML = state.players
+        .map(
+          (p) => `
+          <div class="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 flex items-center gap-2 text-xs">
+            <span class="w-3 h-3 rounded-full inline-block" style="background:${p.color}"></span>
+            <span class="font-semibold">${p.name}${p.id === socket.id ? ' (Anda)' : ''}</span>
+            <span class="text-emerald-400 font-mono">$${p.cash}k</span>
+          </div>`
+        )
+        .join('');
+
+      // Action controls
+      const actionCtrl = document.getElementById('action-controls');
+      if (state.phase === 'LOBBY') {
+        actionCtrl.innerHTML = `<button onclick="startGame()" class="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm" ${state.players.length < 2 ? 'disabled' : ''}>Mulai Game (${state.players.length}/5)</button>`;
+      } else if (['TRADING', 'PLACEMENT'].includes(state.phase)) {
+        const isReady = state.readyPlayers.includes(socket.id);
+        actionCtrl.innerHTML = `<button onclick="markReady()" class="px-4 py-2 rounded-lg ${isReady ? 'bg-slate-700 text-slate-300' : 'bg-amber-500 hover:bg-amber-400 text-slate-950'} font-semibold text-sm">${isReady ? `Menunggu (${state.readyPlayers.length}/${state.players.length})` : 'Selesai Fase Ini'}</button>`;
+      } else {
+        actionCtrl.innerHTML = '';
+      }
+
+      // Trade banner
+      const tradeBanner = document.getElementById('trade-banner');
+      if (state.pendingTrade && state.pendingTrade.toId === socket.id) {
+        const t = state.pendingTrade;
+        document.getElementById('trade-desc').innerHTML = `<strong>${t.fromName}</strong> menawarkan <strong>$${t.offerCash}k</strong> & petak [${t.offerPlotIds.join(', ') || '-'}] untuk <strong>$${t.requestCash}k</strong> & petak [${t.requestPlotIds.join(', ') || '-'}].`;
+        tradeBanner.classList.remove('hidden');
+      } else {
+        tradeBanner.classList.add('hidden');
+      }
+
+      // Board (6 blocks)
+      const boardGrid = document.getElementById('board-grid');
+      const blocks = [1, 2, 3, 4, 5, 6].map((bId) => state.board.filter((c) => c.blockId === bId));
+      boardGrid.innerHTML = blocks
+        .map(
+          (cells, idx) => `
+          <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5">
+            <div class="text-xs font-semibold text-slate-400 mb-2">Blok ${idx + 1}</div>
+            <div class="grid grid-cols-3 gap-1.5">
+              ${cells
+                .map((cell) => {
+                  const owner = state.players.find((p) => p.id === cell.ownerId);
+                  const borderColor = owner ? owner.color : '#334155';
+                  const canPlace = state.phase === 'PLACEMENT' && cell.ownerId === socket.id && !cell.tile && selectedTileUid;
+                  return `
+                    <button onclick='handlePlotClick(${JSON.stringify(cell)})' style="border-color:${borderColor}" class="h-14 rounded border-2 bg-slate-900 p-1 text-left flex flex-col justify-between ${canPlace ? 'ring-2 ring-amber-400 cursor-pointer' : ''}">
+                      <span class="text-[10px] text-slate-400">#${cell.id}</span>
+                      <span class="text-[10px] font-semibold truncate ${cell.tile ? 'text-amber-300' : 'text-slate-500'}">${cell.tile ? `${cell.tile.name} (${cell.tile.maxSize})` : owner ? owner.name : 'Kosong'}</span>
+                    </button>`;
+                })
+                .join('')}
+            </div>
+          </div>`
+        )
+        .join('');
+
+      // Hand & Placement panel
+      const handArea = document.getElementById('hand-area');
+      if (!me) return;
+      if (state.phase === 'DRAFT_CARDS') {
+        handArea.innerHTML = `
+          <p class="text-xs text-slate-400">Pilih 1 kartu properti untuk diklaim (sisa dibuang):</p>
+          <div class="flex flex-wrap gap-2">
+            ${me.draftHand
+              .map(
+                (cardId) => `<button onclick="selectDraftCard(${cardId})" class="px-3 py-2 rounded bg-amber-500/20 border border-amber-400 text-amber-200 font-semibold">${me.keptCardId === cardId ? '✓ ' : ''}Petak #${cardId}</button>`
+              )
+              .join('')}
+          </div>`;
+      } else {
+        handArea.innerHTML = `
+          <p class="text-xs text-slate-400">${state.phase === 'PLACEMENT' ? 'Klik ubin toko lalu klik petak kosong milik Anda di papan:' : 'Ubin toko di tangan Anda:'}</p>
+          <div class="flex flex-wrap gap-2">
+            ${
+              me.handTiles.length
+                ? me.handTiles
+                    .map(
+                      (t) => `<button onclick="selectedTileUid='${t.uid}'; socket.emit('join_room',{roomId:currentRoom,playerName:me.name})" class="px-2.5 py-1.5 rounded border ${selectedTileUid === t.uid ? 'border-amber-400 bg-amber-500/20' : 'border-slate-700 bg-slate-800'} text-xs">${t.name} <span class="text-slate-400">(max ${t.maxSize})</span></button>`
+                    )
+                    .join('')
+                : '<span class="text-xs text-slate-500">Tidak ada ubin di tangan.</span>'
+            }
+          </div>`;
+      }
+
+      // Trade selectors
+      const targetSelect = document.getElementById('trade-target');
+      const prevTarget = targetSelect.value;
+      const others = state.players.filter((p) => p.id !== socket.id);
+      targetSelect.innerHTML = others.map((p) => `<option value="${p.id}">${p.name} ($${p.cash}k)</option>`).join('');
+      if (prevTarget && others.some((o) => o.id === prevTarget)) targetSelect.value = prevTarget;
+
+      const myPlots = state.board.filter((c) => c.ownerId === socket.id);
+      document.getElementById('offer-plots').innerHTML = myPlots
+        .map((c) => `<option value="${c.id}">Petak #${c.id} (Blok ${c.blockId})${c.tile ? ` - ${c.tile.name}` : ''}</option>`)
+        .join('');
+
+      const activeTargetId = targetSelect.value;
+      const targetPlots = state.board.filter((c) => c.ownerId === activeTargetId);
+      document.getElementById('request-plots').innerHTML = targetPlots
+        .map((c) => `<option value="${c.id}">Petak #${c.id} (Blok ${c.blockId})${c.tile ? ` - ${c.tile.name}` : ''}</option>`)
+        .join('');
+
+      // Logs
+      document.getElementById('log-list').innerHTML = state.logs.map((l) => `<li>• ${l}</li>`).join('');
+    });
+  </script>
+</body>
+</html>
